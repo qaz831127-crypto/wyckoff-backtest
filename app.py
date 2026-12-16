@@ -9,6 +9,27 @@ import yfinance as yf
 
 st.set_page_config(page_title="跨市場即時交易與實戰紀錄儀表板", layout="wide")
 
+st.markdown(
+    """
+    <style>
+    .stApp {
+        background-color: #0b0f17;
+        color: #e6edf3;
+    }
+    [data-testid="stSidebar"] {
+        background-color: #111827;
+    }
+    div[data-testid="metric-container"] {
+        background-color: #131c2e;
+        border: 1px solid #24324d;
+        padding: 12px 14px;
+        border-radius: 10px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 LOG_FILE = "trades_log.json"
 
 SYMBOLS_DB = {
@@ -20,9 +41,9 @@ SYMBOLS_DB = {
     },
     "美股 (1D 維加斯 A+B)": {
         "QQQ (勝率 62.5%)": {"yf": "QQQ", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
-        "NVDA (勝率 50.0%)": {"yf": "NVDA", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
         "MSTR (勝率 40.0%)": {"yf": "MSTR", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
-        "MU (勝率 14.3%)": {"yf": "MU", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
+        "NVDA (勝率 50.0%)": {"yf": "NVDA", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
+        "MU (勝率 14.3%・觀察)": {"yf": "MU", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
         "TSLA": {"yf": "TSLA", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
     },
     "台股 (1D 60/200MA)": {
@@ -53,6 +74,49 @@ def save_logs(data):
 
 if "logs" not in st.session_state:
     st.session_state.logs = load_logs()
+
+
+def fetch_read_only_positions(ex_name: str, api_key: str, api_secret: str):
+    if not api_key or not api_secret:
+        return [], "尚未填入唯讀 API Key／Secret（僅顯示本地紀錄與行情）"
+    ex_map = {
+        "bingx": ccxt.bingx,
+        "bybit": ccxt.bybit,
+        "binance": ccxt.binance,
+    }
+    cls = ex_map.get(ex_name.lower(), ccxt.bingx)
+    try:
+        ex = cls({
+            "apiKey": api_key.strip(),
+            "secret": api_secret.strip(),
+            "enableRateLimit": True,
+            "timeout": 12000,
+            "options": {"defaultType": "swap"},
+        })
+        raw_pos = ex.fetch_positions()
+        active = []
+        for p in raw_pos:
+            contracts = float(p.get("contracts") or p.get("positionAmt") or 0)
+            if abs(contracts) > 0:
+                side = p.get("side") or ("long" if contracts > 0 else "short")
+                entry_p = float(p.get("entryPrice") or 0)
+                mark_p = float(p.get("markPrice") or p.get("lastPrice") or entry_p)
+                upnl = float(p.get("unrealizedPnl") or 0)
+                liq_p = p.get("liquidationPrice")
+                lev = p.get("leverage") or "-"
+                active.append({
+                    "標的": p.get("symbol"),
+                    "方向": "多" if str(side).lower() in ("long", "buy") else "空",
+                    "數量/張數": abs(contracts),
+                    "槓桿": lev,
+                    "進場價": round(entry_p, 4),
+                    "標記價": round(mark_p, 4),
+                    "未實現損益(U)": round(upnl, 2),
+                    "強平價": round(float(liq_p), 4) if liq_p else "-",
+                })
+        return active, f"已連線 {ex.id.upper()} 唯讀帳戶（目前持倉 {len(active)} 筆）"
+    except Exception as e:
+        return [], f"唯讀 API 查詢失敗：{e}"
 
 
 def fetch_crypto_4h_with_fallback(symbol):
@@ -158,7 +222,7 @@ def fetch_live_analysis(market, label):
         return {"ok": False, "error": str(e)}
 
 
-# === ① 側邊欄：總資金與單筆最多虧損設定 ===
+# === ① 側邊欄：資金設定、半倉減碼與唯讀 API ===
 st.sidebar.header("① 總資金與止損虧損設定")
 total_capital_u = st.sidebar.number_input("總資金（USDT / U）", min_value=10.0, value=300.0, step=50.0)
 max_loss_u = st.sidebar.number_input("單筆最多止損虧損（U）", min_value=0.5, max_value=total_capital_u, value=10.0, step=1.0)
@@ -170,6 +234,13 @@ st.sidebar.caption(
 )
 
 tp1_mode = st.sidebar.radio("過 TP1 (1.2R) 防守移動方式", ["鎖 0.5R 利潤", "真保本 (±0.15%)"])
+half_close_tp1 = st.sidebar.checkbox("TP1 半倉減碼（平 50%，剩 50% 走 TP2~TP5）", value=True)
+
+st.sidebar.divider()
+st.sidebar.header("🔐 交易所唯讀 API（僅查詢持倉）")
+EXCHANGE_ID = st.sidebar.selectbox("EXCHANGE_ID", ["bingx", "bybit", "binance"])
+ro_api_key = st.sidebar.text_input("Read-Only API Key", value=os.environ.get("API_KEY", ""), type="password")
+ro_api_secret = st.sidebar.text_input("Read-Only API Secret", value=os.environ.get("API_SECRET", ""), type="password")
 
 if st.sidebar.button("🔄 重新抓取最新即時行情"):
     st.cache_data.clear()
@@ -177,7 +248,15 @@ if st.sidebar.button("🔄 重新抓取最新即時行情"):
 
 # === 主畫面 ===
 st.title("📊 跨市場即時交易計算與實戰紀錄儀表板")
-st.subheader("② 即時行情掃描、止損/強平試算與 4 層盈虧比")
+
+st.subheader("📡 交易所即時持倉（唯讀 API 自動同步）")
+api_positions, api_status = fetch_read_only_positions(EXCHANGE_ID, ro_api_key, ro_api_secret)
+st.caption(api_status)
+if api_positions:
+    st.dataframe(pd.DataFrame(api_positions), use_container_width=True, hide_index=True)
+
+st.divider()
+st.subheader("② 即時行情掃描、止損/強平試算與 5 層階梯止盈")
 
 col_m, col_s, col_d = st.columns([1.2, 1.4, 0.7])
 with col_m:
@@ -244,31 +323,32 @@ if r_dist > 0 and entry_price > 0:
         f"-NT$ {max_loss_u*usd_twd:,.0f}（佔總資金 {loss_pct_of_capital:.2f}%）"
     )
 
-    st.markdown("#### 🎯 4 層預計平倉目標價與盈虧比（R:R）")
+    st.markdown("#### 🎯 5 層階梯止盈目標（含 TP1 半倉減碼試算）")
     tp_levels = [
-        ("TP1", 1.2),
-        ("TP2", 2.0),
-        ("TP3", 3.0),
-        ("TP4", 4.5),
+        ("TP1（平 50% 倉位・移防守）", 1.2, 0.5 if half_close_tp1 else 1.0),
+        ("TP2（剩餘倉位目標）", 2.0, 0.5 if half_close_tp1 else 1.0),
+        ("TP3（剩餘倉位目標）", 3.0, 0.5 if half_close_tp1 else 1.0),
+        ("TP4（剩餘倉位目標）", 4.5, 0.5 if half_close_tp1 else 1.0),
+        ("TP5（尾盤延伸目標 6.0R）", 6.0, 0.5 if half_close_tp1 else 1.0),
     ]
     tp_rows = []
-    for label_tp, mult in tp_levels:
+    for label_tp, mult, ratio in tp_levels:
         tp_price = entry_price + sign * r_dist * mult
         gain_pct = (abs(tp_price - entry_price) / entry_price) * 100
-        est_profit_u = order_u * (gain_pct / 100.0)
+        est_profit_u = (order_u * ratio) * (gain_pct / 100.0)
         est_profit_twd = est_profit_u * usd_twd
         tp_rows.append({
             "止盈層級": label_tp,
             "盈虧比 (R:R)": f"1 : {mult:.1f}",
             "預計平倉價": round(tp_price, 4),
             "漲跌幅": f"+{gain_pct:.2f}%",
+            "計算倉位比例": f"{ratio*100:.0f}%",
             "預計獲利 (U)": f"+{est_profit_u:,.1f} U",
             "預計獲利 (台幣)": f"+NT$ {est_profit_twd:,.0f}",
         })
     st.dataframe(pd.DataFrame(tp_rows), use_container_width=True, hide_index=True)
 
     if st.button("➕ 建立這筆「進行中的持倉」開始追蹤"):
-        tp_map = {r["止盈層級"]: r["預計平倉價"] for r in tp_rows}
         new_pos = {
             "id": datetime.now().strftime("%Y%m%d%H%M%S"),
             "symbol": symbol_label,
@@ -282,10 +362,11 @@ if r_dist > 0 and entry_price > 0:
             "def_stage": "初始止損",
             "order_u": round(order_u, 2),
             "order_twd": round(order_twd, 0),
-            "tp1": tp_map["TP1"],
-            "tp2": tp_map["TP2"],
-            "tp3": tp_map["TP3"],
-            "tp4": tp_map["TP4"],
+            "tp1": tp_rows[0]["預計平倉價"],
+            "tp2": tp_rows[1]["預計平倉價"],
+            "tp3": tp_rows[2]["預計平倉價"],
+            "tp4": tp_rows[3]["預計平倉價"],
+            "tp5": tp_rows[4]["預計平倉價"],
             "tp1_def": round(tp1_def, 4),
             "open_time": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
@@ -313,7 +394,7 @@ else:
             r1.metric("進場價 / 強平價", f"{pos['entry']} / {pos.get('liq', '-')}")
             r2.metric("下單金額", f"{pos['order_u']:,.1f} U", f"NT$ {pos['order_twd']:,.0f}")
             r3.metric("止損價 / 目前防守線", f"{pos['sl']} / {pos['current_def']}", pos["def_stage"])
-            r4.metric("階梯止盈 (TP1~TP4)", f"{pos['tp1']} / {pos['tp2']}", f"{pos['tp3']} / {pos['tp4']}")
+            r4.metric("階梯止盈 (TP1~TP5)", f"{pos['tp1']} / {pos['tp2']} / {pos['tp3']}", f"TP4 {pos['tp4']} / TP5 {pos.get('tp5', '-')}")
 
             act1, act2, act3, act4 = st.columns([1.4, 1.2, 0.8, 0.8])
             with act1:
@@ -414,7 +495,15 @@ else:
         name="帳戶總資金曲線 (U)",
         line=dict(color="#38bdf8", width=3)
     ))
-    fig.update_layout(height=280, margin=dict(l=10, r=10, t=20, b=10), template="plotly_dark", xaxis_title="交易筆數", yaxis_title="帳戶資金 (U)")
+    fig.update_layout(
+        height=280,
+        margin=dict(l=10, r=10, t=20, b=10),
+        paper_bgcolor="#0b0f17",
+        plot_bgcolor="#131c2e",
+        font=dict(color="#e6edf3"),
+        xaxis_title="交易筆數",
+        yaxis_title="帳戶資金 (U)",
+    )
     st.plotly_chart(fig, use_container_width=True)
 
     st.dataframe(cdf[["symbol", "direction", "entry", "exit", "order_u", "pnl_u", "pnl_twd", "pnl_pct", "close_time"]], use_container_width=True)
