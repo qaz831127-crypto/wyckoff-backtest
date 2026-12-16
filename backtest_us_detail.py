@@ -3,6 +3,7 @@ import yfinance as yf
 
 # 想測的美股個股清單（可自行增減代號）
 US_SYMBOLS = [
+    {"ticker": "QQQ", "name": "QQQ"},
     {"ticker": "NVDA", "name": "NVDA"},
     {"ticker": "MU", "name": "MU"},
     {"ticker": "MSTR", "name": "MSTR"},
@@ -13,8 +14,9 @@ PERIOD = "6y"
 ATR_LEN = 14
 SL_MULT = 2.2
 MAX_MULT = 3.5
-FEE_BUF = 0.0015
-FEE_RATE = 0.0005  # 單邊手續費估算 0.05%
+CH_BUF = 0.005       # 新增：突破/跌破通道需超出 0.5% 緩衝帶
+BODY_RATIO = 0.45    # 新增：K 棒實體需佔總振幅 45% 以上
+FEE_RATE = 0.0005    # 單邊手續費估算 0.05%
 
 
 def fetch_yf_daily(ticker, period="6y"):
@@ -29,7 +31,7 @@ def fetch_yf_daily(ticker, period="6y"):
 
 def classify_sl_exit(stage):
     if stage == 1:
-        return "BE"          # 過 TP1 推保本後出場
+        return "TRAIL_0.5R"  # 過 TP1 鎖 0.5R 後出場
     if stage == 2:
         return "TRAIL_1.2R"  # 過 TP2 鎖 1.2R 後出場
     if stage == 3:
@@ -48,7 +50,6 @@ def sim_detailed_trade(direction, entry_p, sl, r_dist, future_df, start_idx):
         tp2 = entry_p + sign * r_dist * 2.0
         tp3 = entry_p + sign * r_dist * 3.0
         tp4 = entry_p + sign * r_dist * 4.5
-        be_p = entry_p * (1.0 + sign * FEE_BUF)
 
         if pos == 1:
             if l <= sl:
@@ -65,7 +66,7 @@ def sim_detailed_trade(direction, entry_p, sl, r_dist, future_df, start_idx):
                 sl = max(sl, entry_p + r_dist * 1.2)
                 stage = 2
             if h >= tp1 and stage < 1:
-                sl = max(sl, be_p)
+                sl = max(sl, entry_p + r_dist * 0.5)
                 stage = 1
         else:
             if h >= sl:
@@ -82,7 +83,7 @@ def sim_detailed_trade(direction, entry_p, sl, r_dist, future_df, start_idx):
                 sl = min(sl, entry_p - r_dist * 1.2)
                 stage = 2
             if l <= tp1 and stage < 1:
-                sl = min(sl, be_p)
+                sl = min(sl, entry_p - r_dist * 0.5)
                 stage = 1
 
     last_c = float(future_df.iloc[-1]["close"])
@@ -110,7 +111,7 @@ def summarize_us(name, trades):
 
 
 def run_us_detail():
-    print("\n================ 美股個股 1D 維加斯通道（BE / TRAIL 拆解） ================")
+    print("\n================ 美股 1D 維加斯通道（A+B 優化版） ================")
     for item in US_SYMBOLS:
         ticker, name = item["ticker"], item["name"]
         try:
@@ -130,7 +131,11 @@ def run_us_detail():
             i = 680
             while i < len(df) - 1:
                 prev, row = df.iloc[i - 1], df.iloc[i]
-                o, c, atr_v = float(row["open"]), float(row["close"]), float(row["atr"])
+                o, c, h, l = float(row["open"]), float(row["close"]), float(row["high"]), float(row["low"])
+                atr_v = float(row["atr"])
+                candle_range = max(h - l, 1e-9)
+                strong_body = abs(c - o) / candle_range >= BODY_RATIO
+
                 v_top = max(float(row["ema144"]), float(row["ema169"]))
                 v_bot = min(float(row["ema144"]), float(row["ema169"]))
                 f_top = max(float(row["ema576"]), float(row["ema676"]))
@@ -138,8 +143,20 @@ def run_us_detail():
                 prev_v_top = max(float(prev["ema144"]), float(prev["ema169"]))
                 prev_v_bot = min(float(prev["ema144"]), float(prev["ema169"]))
 
-                v_long = (float(prev["close"]) <= prev_v_top) and (c > v_top) and (c > o) and (c > f_top)
-                v_short = (float(prev["close"]) >= prev_v_bot) and (c < v_bot) and (c < o) and (c < f_bot)
+                v_long = (
+                    (float(prev["close"]) <= prev_v_top * (1.0 + CH_BUF))
+                    and (c > v_top * (1.0 + CH_BUF))
+                    and (c > o)
+                    and strong_body
+                    and (v_bot > f_top)
+                )
+                v_short = (
+                    (float(prev["close"]) >= prev_v_bot * (1.0 - CH_BUF))
+                    and (c < v_bot * (1.0 - CH_BUF))
+                    and (c < o)
+                    and strong_body
+                    and (v_top < f_bot)
+                )
 
                 if v_long:
                     sl = max(min(v_bot, c - atr_v * SL_MULT), c - atr_v * MAX_MULT)
