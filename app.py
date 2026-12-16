@@ -13,25 +13,25 @@ LOG_FILE = "trades_log.json"
 
 SYMBOLS_DB = {
     "加密貨幣 (4H 威科夫)": {
-        "BTC/USDT": {"yf": None, "ccxt": "BTC/USDT:USDT", "strategy": "威科夫原版 4H"},
-        "ETH/USDT": {"yf": None, "ccxt": "ETH/USDT:USDT", "strategy": "威科夫原版 4H"},
-        "SOL/USDT": {"yf": None, "ccxt": "SOL/USDT:USDT", "strategy": "威科夫原版 4H"},
-        "XAUT/USDT": {"yf": None, "ccxt": "XAUT/USDT:USDT", "strategy": "威科夫原版 4H"},
+        "SOL/USDT (勝率 69.2%)": {"yf": None, "ccxt": "SOL/USDT:USDT", "strategy": "威科夫原版 4H"},
+        "BTC/USDT (勝率 66.7%)": {"yf": None, "ccxt": "BTC/USDT:USDT", "strategy": "威科夫原版 4H"},
+        "ETH/USDT (勝率 66.7%)": {"yf": None, "ccxt": "ETH/USDT:USDT", "strategy": "威科夫原版 4H"},
+        "XAUT/USDT (勝率 50.0%)": {"yf": None, "ccxt": "XAUT/USDT:USDT", "strategy": "威科夫原版 4H"},
     },
     "美股 (1D 維加斯 A+B)": {
-        "QQQ": {"yf": "QQQ", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
-        "NVDA": {"yf": "NVDA", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
-        "MU": {"yf": "MU", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
-        "MSTR": {"yf": "MSTR", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
+        "QQQ (勝率 62.5%)": {"yf": "QQQ", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
+        "NVDA (勝率 50.0%)": {"yf": "NVDA", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
+        "MSTR (勝率 40.0%)": {"yf": "MSTR", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
+        "MU (勝率 14.3%)": {"yf": "MU", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
         "TSLA": {"yf": "TSLA", "ccxt": None, "strategy": "維加斯 A+B 優化版"},
     },
     "台股 (1D 60/200MA)": {
-        "2330.TW (台積電)": {"yf": "2330.TW", "ccxt": None, "strategy": "台股 60/200MA"},
-        "0050.TW (元大台灣50)": {"yf": "0050.TW", "ccxt": None, "strategy": "台股 60/200MA"},
-        "^TWII (加權指數)": {"yf": "^TWII", "ccxt": None, "strategy": "台股 60/200MA"},
-        "3481.TW (群創)": {"yf": "3481.TW", "ccxt": None, "strategy": "台股 60/200MA"},
-        "8069.TW (元太)": {"yf": "8069.TW", "ccxt": None, "strategy": "台股 60/200MA"},
-        "2367.TW (燿華)": {"yf": "2367.TW", "ccxt": None, "strategy": "台股 60/200MA"},
+        "0050.TW 元大台灣50 (勝率 75.0%)": {"yf": "0050.TW", "ccxt": None, "strategy": "台股 60/200MA"},
+        "^TWII 加權指數 (勝率 58.3%)": {"yf": "^TWII", "ccxt": None, "strategy": "台股 60/200MA"},
+        "2330.TW 台積電 (勝率 50.0%)": {"yf": "2330.TW", "ccxt": None, "strategy": "台股 60/200MA"},
+        "3481.TW 群創": {"yf": "3481.TW", "ccxt": None, "strategy": "台股 60/200MA"},
+        "8069.TW 元太": {"yf": "8069.TW", "ccxt": None, "strategy": "台股 60/200MA"},
+        "2367.TW 燿華": {"yf": "2367.TW", "ccxt": None, "strategy": "台股 60/200MA"},
     },
 }
 
@@ -179,11 +179,11 @@ if st.sidebar.button("🔄 重新抓取最新即時行情"):
 st.title("📊 跨市場即時交易計算與實戰紀錄儀表板")
 st.subheader("② 即時行情掃描、止損/強平試算與 4 層盈虧比")
 
-col_m, col_s, col_d = st.columns([1.2, 1.3, 0.8])
+col_m, col_s, col_d = st.columns([1.2, 1.4, 0.7])
 with col_m:
     market = st.selectbox("選擇市場與策略", list(SYMBOLS_DB.keys()))
 with col_s:
-    symbol_label = st.selectbox("選擇標的代號", list(SYMBOLS_DB[market].keys()))
+    symbol_label = st.selectbox("選擇標的代號（含回測淨勝率）", list(SYMBOLS_DB[market].keys()))
 
 live = fetch_live_analysis(market, symbol_label)
 
