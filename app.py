@@ -7,7 +7,7 @@ import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
-st.set_page_config(page_title="跨市場即時交易與實戰紀錄儀表板", layout="wide")
+st.set_page_config(page_title="跨市場即時交易計算與實戰紀錄儀表板", layout="wide")
 
 st.markdown(
     """
@@ -74,49 +74,6 @@ def save_logs(data):
 
 if "logs" not in st.session_state:
     st.session_state.logs = load_logs()
-
-
-def fetch_read_only_positions(ex_name: str, api_key: str, api_secret: str):
-    if not api_key or not api_secret:
-        return [], "尚未填入唯讀 API Key／Secret（僅顯示本地紀錄與行情）"
-    ex_map = {
-        "bingx": ccxt.bingx,
-        "bybit": ccxt.bybit,
-        "binance": ccxt.binance,
-    }
-    cls = ex_map.get(ex_name.lower(), ccxt.bingx)
-    try:
-        ex = cls({
-            "apiKey": api_key.strip(),
-            "secret": api_secret.strip(),
-            "enableRateLimit": True,
-            "timeout": 12000,
-            "options": {"defaultType": "swap"},
-        })
-        raw_pos = ex.fetch_positions()
-        active = []
-        for p in raw_pos:
-            contracts = float(p.get("contracts") or p.get("positionAmt") or 0)
-            if abs(contracts) > 0:
-                side = p.get("side") or ("long" if contracts > 0 else "short")
-                entry_p = float(p.get("entryPrice") or 0)
-                mark_p = float(p.get("markPrice") or p.get("lastPrice") or entry_p)
-                upnl = float(p.get("unrealizedPnl") or 0)
-                liq_p = p.get("liquidationPrice")
-                lev = p.get("leverage") or "-"
-                active.append({
-                    "標的": p.get("symbol"),
-                    "方向": "多" if str(side).lower() in ("long", "buy") else "空",
-                    "數量/張數": abs(contracts),
-                    "槓桿": lev,
-                    "進場價": round(entry_p, 4),
-                    "標記價": round(mark_p, 4),
-                    "未實現損益(U)": round(upnl, 2),
-                    "強平價": round(float(liq_p), 4) if liq_p else "-",
-                })
-        return active, f"已連線 {ex.id.upper()} 唯讀帳戶（目前持倉 {len(active)} 筆）"
-    except Exception as e:
-        return [], f"唯讀 API 查詢失敗：{e}"
 
 
 def fetch_crypto_4h_with_fallback(symbol):
@@ -222,7 +179,7 @@ def fetch_live_analysis(market, label):
         return {"ok": False, "error": str(e)}
 
 
-# === ① 側邊欄：資金設定、半倉減碼與唯讀 API ===
+# === ① 側邊欄：資金設定與半倉減碼 ===
 st.sidebar.header("① 總資金與止損虧損設定")
 total_capital_u = st.sidebar.number_input("總資金（USDT / U）", min_value=10.0, value=300.0, step=50.0)
 max_loss_u = st.sidebar.number_input("單筆最多止損虧損（U）", min_value=0.5, max_value=total_capital_u, value=10.0, step=1.0)
@@ -236,26 +193,12 @@ st.sidebar.caption(
 tp1_mode = st.sidebar.radio("過 TP1 (1.2R) 防守移動方式", ["鎖 0.5R 利潤", "真保本 (±0.15%)"])
 half_close_tp1 = st.sidebar.checkbox("TP1 半倉減碼（平 50%，剩 50% 走 TP2~TP5）", value=True)
 
-st.sidebar.divider()
-st.sidebar.header("🔐 交易所唯讀 API（僅查詢持倉）")
-EXCHANGE_ID = st.sidebar.selectbox("EXCHANGE_ID", ["bingx", "bybit", "binance"])
-ro_api_key = st.sidebar.text_input("Read-Only API Key", value=os.environ.get("API_KEY", ""), type="password")
-ro_api_secret = st.sidebar.text_input("Read-Only API Secret", value=os.environ.get("API_SECRET", ""), type="password")
-
 if st.sidebar.button("🔄 重新抓取最新即時行情"):
     st.cache_data.clear()
     st.rerun()
 
 # === 主畫面 ===
 st.title("📊 跨市場即時交易計算與實戰紀錄儀表板")
-
-st.subheader("📡 交易所即時持倉（唯讀 API 自動同步）")
-api_positions, api_status = fetch_read_only_positions(EXCHANGE_ID, ro_api_key, ro_api_secret)
-st.caption(api_status)
-if api_positions:
-    st.dataframe(pd.DataFrame(api_positions), use_container_width=True, hide_index=True)
-
-st.divider()
 st.subheader("② 即時行情掃描、止損/強平試算與 5 層階梯止盈")
 
 col_m, col_s, col_d = st.columns([1.2, 1.4, 0.7])
