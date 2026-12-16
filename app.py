@@ -158,14 +158,17 @@ def fetch_live_analysis(market, label):
         return {"ok": False, "error": str(e)}
 
 
-# === ① 側邊欄：總資金與風控設定 ===
-st.sidebar.header("① 總資金與風控設定")
-total_capital_u = st.sidebar.number_input("總資金（USDT / U）", min_value=100.0, value=10000.0, step=500.0)
+# === ① 側邊欄：總資金與單筆最多虧損設定 ===
+st.sidebar.header("① 總資金與止損虧損設定")
+total_capital_u = st.sidebar.number_input("總資金（USDT / U）", min_value=10.0, value=300.0, step=50.0)
+max_loss_u = st.sidebar.number_input("單筆最多止損虧損（U）", min_value=0.5, max_value=total_capital_u, value=10.0, step=1.0)
 usd_twd = st.sidebar.number_input("美金兌台幣匯率（USD/TWD）", min_value=20.0, max_value=45.0, value=32.5, step=0.1)
-st.sidebar.caption(f"總資金折合台幣：約 **{total_capital_u * usd_twd:,.0f} 元**")
 
-risk_pct = st.sidebar.slider("單筆最大虧損（總資金 %）", min_value=0.2, max_value=10.0, value=1.5, step=0.1)
-max_pos_pct = st.sidebar.slider("單筆倉位上限（總資金 %）", min_value=5.0, max_value=100.0, value=35.0, step=5.0)
+st.sidebar.caption(
+    f"總資金折合台幣：約 **NT$ {total_capital_u * usd_twd:,.0f}**\n"
+    f"單筆最多虧損：約 **NT$ {max_loss_u * usd_twd:,.0f}**（佔總資金 **{(max_loss_u / total_capital_u * 100):.2f}%**）"
+)
+
 tp1_mode = st.sidebar.radio("過 TP1 (1.2R) 防守移動方式", ["鎖 0.5R 利潤", "真保本 (±0.15%)"])
 
 if st.sidebar.button("🔄 重新抓取最新即時行情"):
@@ -202,25 +205,19 @@ c1, c2, c3 = st.columns(3)
 with c1:
     entry_price = st.number_input("進場價格", min_value=0.0001, value=float(default_entry), format="%.4f")
 with c2:
-    sl_price = st.number_input("初始止損價格（SL）", min_value=0.0001, value=float(default_sl), format="%.4f")
+    sl_price = st.number_input("止損價格（SL）", min_value=0.0001, value=float(default_sl), format="%.4f")
 with c3:
     leverage = st.number_input("合約槓桿倍數（現貨填 1）", min_value=1, max_value=125, value=1 if "加密" not in market else 5)
 
 r_dist = abs(entry_price - sl_price)
 sl_pct = (r_dist / entry_price * 100) if entry_price > 0 else 0.0
-max_loss_u = total_capital_u * (risk_pct / 100.0)
 
 if r_dist > 0 and entry_price > 0:
-    raw_notional_u = max_loss_u / (r_dist / entry_price)
-    cap_limit_u = total_capital_u * (max_pos_pct / 100.0)
-    capped = raw_notional_u > cap_limit_u
-    order_u = min(raw_notional_u, cap_limit_u)
+    order_u = max_loss_u / (r_dist / entry_price)
     order_twd = order_u * usd_twd
     margin_u = order_u / leverage
-    actual_loss_u = order_u * (r_dist / entry_price)
-    actual_loss_pct = (actual_loss_u / total_capital_u) * 100
+    loss_pct_of_capital = (max_loss_u / total_capital_u) * 100
 
-    # 強平價估算（維持保證金率 mmr = 0.5%）
     mmr = 0.005
     if leverage <= 1:
         liq_text = "無強平（1x / 現貨）"
@@ -237,14 +234,12 @@ if r_dist > 0 and entry_price > 0:
     sign = 1.0 if direction == "多" else -1.0
     tp1_def = (entry_price + sign * r_dist * 0.5) if "0.5R" in tp1_mode else (entry_price * (1 + sign * 0.0015))
 
-    # 第一排指標：下單金額、止損價、強平價、最大虧損
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("建議下單總金額", f"{order_u:,.1f} U", f"NT$ {order_twd:,.0f}（保證金 {margin_u:,.1f} U）")
-    m2.metric("止損價（SL）", f"{sl_price:,.4f}", f"止損幅 {sl_pct:.2f}%（{'倉位上限保護' if capped else '風險比例計算'}）")
+    m2.metric("止損價（SL）", f"{sl_price:,.4f}", f"止損幅 {sl_pct:.2f}%")
     m3.metric("估算強平價（Liq）", liq_text, liq_sub)
-    m4.metric("打止損預計虧損", f"-{actual_loss_u:,.1f} U", f"-NT$ {actual_loss_u*usd_twd:,.0f}（佔總資金 -{actual_loss_pct:.2f}%）")
+    m4.metric("打止損最多虧損", f"-{max_loss_u:,.1f} U", f"-NT$ {max_loss_u*usd_twd:,.0f}（佔總資金 -{loss_pct_of_capital:.2f}%）")
 
-    # 4 層預計平倉盈虧比表格
     st.markdown("#### 🎯 4 層預計平倉目標價與盈虧比（R:R）")
     tp_levels = [
         ("TP1", 1.2),
