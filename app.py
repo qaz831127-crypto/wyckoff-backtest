@@ -311,4 +311,112 @@ else:
 
             r1, r2, r3, r4 = st.columns(4)
             r1.metric("進場價 / 強平價", f"{pos['entry']} / {pos.get('liq', '-')}")
-            r2.metric("下
+            r2.metric("下單金額", f"{pos['order_u']:,.1f} U", f"NT$ {pos['order_twd']:,.0f}")
+            r3.metric("止損價 / 目前防守線", f"{pos['sl']} / {pos['current_def']}", pos["def_stage"])
+            r4.metric("階梯止盈 (TP1~TP4)", f"{pos['tp1']} / {pos['tp2']}", f"{pos['tp3']} / {pos['tp4']}")
+
+            act1, act2, act3, act4 = st.columns([1.4, 1.2, 0.8, 0.8])
+            with act1:
+                st.selectbox(
+                    "更新防守階段",
+                    ["初始止損", f"過TP1防守 ({pos['tp1_def']})", f"過TP2鎖1.2R ({pos['tp1']})", f"過TP3鎖2.0R ({pos['tp2']})"],
+                    key=f"stage_{pos['id']}"
+                )
+            with act2:
+                exit_price = st.number_input("輸入實際平倉價", min_value=0.0001, value=float(pos["entry"]), format="%.4f", key=f"exit_{pos['id']}")
+            with act3:
+                st.write("")
+                st.write("")
+                if st.button("平倉結算", key=f"close_{pos['id']}", type="primary"):
+                    s = 1.0 if pos["direction"] == "多" else -1.0
+                    pnl_pct = s * (exit_price - pos["entry"]) / pos["entry"]
+                    pnl_u = pos["order_u"] * pnl_pct
+                    pnl_twd = pnl_u * usd_twd
+                    closed_record = {
+                        "symbol": pos["symbol"],
+                        "strategy": pos["strategy"],
+                        "direction": pos["direction"],
+                        "entry": pos["entry"],
+                        "exit": exit_price,
+                        "order_u": pos["order_u"],
+                        "pnl_u": round(pnl_u, 2),
+                        "pnl_twd": round(pnl_twd, 0),
+                        "pnl_pct": round(pnl_pct * 100, 2),
+                        "open_time": pos["open_time"],
+                        "close_time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    }
+                    st.session_state.logs["closed"].append(closed_record)
+                    st.session_state.logs["open"].pop(idx)
+                    save_logs(st.session_state.logs)
+                    st.rerun()
+            with act4:
+                st.write("")
+                st.write("")
+                if st.button("刪除", key=f"del_{pos['id']}"):
+                    st.session_state.logs["open"].pop(idx)
+                    save_logs(st.session_state.logs)
+                    st.rerun()
+
+st.divider()
+
+# === ④ 實戰績效與損益 ===
+st.subheader("④ 實戰績效與損益紀錄")
+
+with st.expander("✍️ 手動補登一筆已完成的實戰交易（直接填入標的、進場價、出場價）"):
+    mc1, mc2, mc3, mc4, mc5 = st.columns(5)
+    m_sym = mc1.text_input("標的代號", value="BTC/USDT")
+    m_dir = mc2.selectbox("方向", ["多", "空"], key="manual_dir")
+    m_ent = mc3.number_input("實際進場價", min_value=0.0001, value=65000.0, format="%.4f")
+    m_ext = mc4.number_input("實際出場價", min_value=0.0001, value=67500.0, format="%.4f")
+    m_ord = mc5.number_input("下單金額 (U)", min_value=1.0, value=1000.0)
+    if st.button("加入已平倉紀錄"):
+        s = 1.0 if m_dir == "多" else -1.0
+        p_pct = s * (m_ext - m_ent) / m_ent
+        p_u = m_ord * p_pct
+        st.session_state.logs["closed"].append({
+            "symbol": m_sym,
+            "strategy": "手動補登",
+            "direction": m_dir,
+            "entry": m_ent,
+            "exit": m_ext,
+            "order_u": m_ord,
+            "pnl_u": round(p_u, 2),
+            "pnl_twd": round(p_u * usd_twd, 0),
+            "pnl_pct": round(p_pct * 100, 2),
+            "open_time": "-",
+            "close_time": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        })
+        save_logs(st.session_state.logs)
+        st.rerun()
+
+closed_list = st.session_state.logs["closed"]
+if not closed_list:
+    st.caption("平倉後，這裡會顯示實戰勝率、總損益（U 與台幣）、權益曲線與最大回撤。")
+else:
+    cdf = pd.DataFrame(closed_list)
+    win_rate = (cdf["pnl_u"] > 0).mean() * 100
+    total_pnl_u = cdf["pnl_u"].sum()
+    total_pnl_twd = total_pnl_u * usd_twd
+    cdf["equity"] = total_capital_u + cdf["pnl_u"].cumsum()
+    mdd_pct = ((cdf["equity"] / cdf["equity"].cummax()) - 1).min() * 100
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("實戰總交易筆數", f"{len(cdf)} 筆")
+    k2.metric("實戰淨勝率", f"{win_rate:.1f}%")
+    k3.metric("實戰累計損益", f"{total_pnl_u:+,.1f} U", f"NT$ {total_pnl_twd:+,.0f}")
+    k4.metric("實戰最大回撤", f"{mdd_pct:.2f}%")
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=list(range(1, len(cdf) + 1)),
+        y=cdf["equity"],
+        mode="lines+markers",
+        name="帳戶總資金曲線 (U)",
+        line=dict(color="#38bdf8", width=3)
+    ))
+    fig.update_layout(height=280, margin=dict(l=10, r=10, t=20, b=10), template="plotly_dark", xaxis_title="交易筆數", yaxis_title="帳戶資金 (U)")
+    st.plotly_chart(fig, use_container_width=True)
+
+    st.dataframe(cdf[["symbol", "direction", "entry", "exit", "order_u", "pnl_u", "pnl_twd", "pnl_pct", "close_time"]], use_container_width=True)
+    csv_data = cdf.to_csv(index=False).encode("utf-8-sig")
+    st.download_button("⬇️ 下載實戰紀錄 CSV 備份", data=csv_data, file_name="my_real_trades.csv", mime="text/csv")
