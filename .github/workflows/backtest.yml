@@ -12,4 +12,4 @@ jobs:
         with:
           python-version: '3.10'
       - run: pip install -r requirements.txt
-      - run: python backtest_all.py
+      - run: python backtest_us_detail.py
