@@ -2,7 +2,7 @@ import ccxt
 import pandas as pd
 import yfinance as yf
 
-# === 1. 加密貨幣設定（BingX 4H 威科夫） ===
+# === 1. 加密貨幣設定（BingX 4H 威科夫｜區間拉長至 2500 根 4H） ===
 CRYPTO_SYMBOLS = [
     "BTC/USDT:USDT",
     "ETH/USDT:USDT",
@@ -10,32 +10,34 @@ CRYPTO_SYMBOLS = [
     "XAUT/USDT:USDT",
 ]
 CRYPTO_TIMEFRAME = "4h"
-CRYPTO_LIMIT = 1000
+CRYPTO_LIMIT = 2500
 EMA200_LEN = 200
-EMA_BUF_PCT = 0.005
+EMA_BUF_PCT = 0.01       # 微調：200EMA 緩衝提高至 1.0%
 LB_LEN = 20
 
-# === 2. 美股設定（1D 維加斯通道 EMA 144/169 + 過濾 576/676） ===
+# === 2. 美股設定（1D 維加斯通道｜區間拉長至 6y） ===
 US_SYMBOLS = [
     {"ticker": "QQQ", "name": "QQQ"},
     {"ticker": "NVDA", "name": "NVDA"},
     {"ticker": "MU", "name": "MU"},
     {"ticker": "MSTR", "name": "MSTR"},
 ]
+US_PERIOD = "6y"
 
-# === 3. 台股設定（1D 60MA / 200MA） ===
+# === 3. 台股設定（1D 60/200MA｜區間拉長至 5y） ===
 TW_SYMBOLS = [
     {"ticker": "^TWII", "name": "^TWII (加權)"},
     {"ticker": "2330.TW", "name": "2330.TW (台積電)"},
     {"ticker": "0050.TW", "name": "0050.TW (0050)"},
 ]
+TW_PERIOD = "5y"
 
-# === 共用風險與 4 層止盈參數 ===
+# === 微調後的共用風險與 4 層止盈參數 ===
 ATR_LEN = 14
-SL_MULT = 1.8
-MAX_MULT = 3.0
+SL_MULT = 2.2            # 微調：由 1.8 放寬至 2.2
+MAX_MULT = 3.5           # 微調：由 3.0 放寬至 3.5
 FEE_BUF = 0.0015
-FEE_RATE = 0.0005  # 單邊手續費估算 0.05%
+FEE_RATE = 0.0005
 
 
 def summarize_trades(label, trades):
@@ -99,7 +101,6 @@ def sim_four_tp_trade(direction, entry_p, sl, r_dist, future_df, start_idx):
                 sl = min(sl, be_p)
                 stage = 1
 
-    # 若到資料尾端仍未出場，以最後收盤價結算
     last_c = float(future_df.iloc[-1]["close"])
     sign = 1.0 if pos == 1 else -1.0
     return {"reason": "OPEN_END", "pnl": sign * (last_c - entry_p) / entry_p - FEE_RATE * 2, "tp1": stage >= 1}, len(future_df) - 1
@@ -150,7 +151,7 @@ def backtest_crypto():
             print(f"【{sym}】回測錯誤: {e}")
 
 
-def fetch_yf_daily(ticker, period="4y"):
+def fetch_yf_daily(ticker, period="5y"):
     df = yf.download(ticker, period=period, interval="1d", progress=False, auto_adjust=False)
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
@@ -165,7 +166,7 @@ def backtest_us():
     for item in US_SYMBOLS:
         ticker, name = item["ticker"], item["name"]
         try:
-            df = fetch_yf_daily(ticker, period="4y")
+            df = fetch_yf_daily(ticker, period=US_PERIOD)
             df["ema144"] = df["close"].ewm(span=144, adjust=False).mean()
             df["ema169"] = df["close"].ewm(span=169, adjust=False).mean()
             df["ema576"] = df["close"].ewm(span=576, adjust=False).mean()
@@ -215,7 +216,7 @@ def backtest_tw():
     for item in TW_SYMBOLS:
         ticker, name = item["ticker"], item["name"]
         try:
-            df = fetch_yf_daily(ticker, period="3y")
+            df = fetch_yf_daily(ticker, period=TW_PERIOD)
             df["ma60"] = df["close"].rolling(60).mean()
             df["ma200"] = df["close"].rolling(200).mean()
             tr = pd.concat([
