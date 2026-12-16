@@ -11,7 +11,6 @@ st.set_page_config(page_title="跨市場即時交易與實戰紀錄儀表板", l
 
 LOG_FILE = "trades_log.json"
 
-# === 標的清單（可自由增減） ===
 SYMBOLS_DB = {
     "加密貨幣 (4H 威科夫)": {
         "BTC/USDT": {"yf": None, "ccxt": "BTC/USDT:USDT", "strategy": "威科夫原版 4H"},
@@ -37,7 +36,6 @@ SYMBOLS_DB = {
 }
 
 
-# === 實戰紀錄讀寫 ===
 def load_logs():
     if os.path.exists(LOG_FILE):
         try:
@@ -57,15 +55,33 @@ if "logs" not in st.session_state:
     st.session_state.logs = load_logs()
 
 
-# === 即時行情與指標抓取 ===
-@st.cache_data(ttl=60)
+def fetch_crypto_4h_with_fallback(symbol):
+    exchanges = [
+        ccxt.bingx({"enableRateLimit": True, "timeout": 12000, "options": {"defaultType": "swap"}}),
+        ccxt.bybit({"enableRateLimit": True, "timeout": 12000, "options": {"defaultType": "swap"}}),
+        ccxt.binance({"enableRateLimit": True, "timeout": 12000, "options": {"defaultType": "swap"}}),
+    ]
+    last_err = None
+    for ex in exchanges:
+        try:
+            ohlcv = ex.fetch_ohlcv(symbol, timeframe="4h", limit=260)
+            if ohlcv and len(ohlcv) > 30:
+                df = pd.DataFrame(ohlcv, columns=["ts", "open", "high", "low", "close", "volume"])
+                return df, ex.id
+        except Exception as e:
+            last_err = e
+            continue
+    raise RuntimeError(f"加密行情暫時受限：{last_err}")
+
+
+@st.cache_data(ttl=300)
 def fetch_live_analysis(market, label):
     info = SYMBOLS_DB[market][label]
     try:
+        source_name = "Yahoo Finance"
         if info["ccxt"]:
-            ex = ccxt.bingx({"enableRateLimit": True, "options": {"defaultType": "swap"}})
-            ohlcv = ex.fetch_ohlcv(info["ccxt"], timeframe="4h", limit=260)
-            df = pd.DataFrame(ohlcv, columns=["ts", "open", "high", "low", "close", "volume"])
+            df, ex_id = fetch_crypto_4h_with_fallback(info["ccxt"])
+            source_name = ex_id.upper()
         else:
             df = yf.download(info["yf"], period="4y", interval="1d", progress=False, auto_adjust=False)
             if isinstance(df.columns, pd.MultiIndex):
@@ -86,7 +102,6 @@ def fetch_live_analysis(market, label):
         price = float(last["close"])
         atr_v = float(last["atr"])
         signal = "觀望（無新突破訊號）"
-        suggested_sl = round(price - atr_v * 1.8, 4)
         direction = "多"
 
         if "加密貨幣" in market:
@@ -103,7 +118,6 @@ def fetch_live_analysis(market, label):
                 suggested_sl = min(max(box_top, price + atr_v * 1.8), price + atr_v * 3.0)
             else:
                 suggested_sl = max(min(box_bot, price - atr_v * 1.8), price - atr_v * 3.0)
-
         elif "美股" in market:
             ema144 = df["close"].ewm(span=144, adjust=False).mean()
             ema169 = df["close"].ewm(span=169, adjust=False).mean()
@@ -122,8 +136,7 @@ def fetch_live_analysis(market, label):
                 signal = "維加斯 A+B 做空訊號"
                 direction = "空"
             suggested_sl = max(min(v_bot, price - atr_v * 2.2), price - atr_v * 3.5) if direction == "多" else min(max(v_top, price + atr_v * 2.2), price + atr_v * 3.5)
-
-        else:  # 台股 60/200MA
+        else:
             ma60 = float(df["close"].rolling(60).mean().iloc[-1])
             ma200 = float(df["close"].rolling(200).mean().iloc[-1])
             prev_ma60 = float(df["close"].rolling(60).mean().iloc[-2])
@@ -133,6 +146,7 @@ def fetch_live_analysis(market, label):
 
         return {
             "ok": True,
+            "source": source_name,
             "price": round(price, 4),
             "atr": round(atr_v, 4),
             "signal": signal,
@@ -144,7 +158,7 @@ def fetch_live_analysis(market, label):
         return {"ok": False, "error": str(e)}
 
 
-# === 側邊欄：總資金與風控參數設定 ===
+# === ① 側邊欄：總資金與風控設定 ===
 st.sidebar.header("① 總資金與風控設定")
 total_capital_u = st.sidebar.number_input("總資金（USDT / U）", min_value=100.0, value=10000.0, step=500.0)
 usd_twd = st.sidebar.number_input("美金兌台幣匯率（USD/TWD）", min_value=20.0, max_value=45.0, value=32.5, step=0.1)
@@ -160,9 +174,7 @@ if st.sidebar.button("🔄 重新抓取最新即時行情"):
 
 # === 主畫面 ===
 st.title("📊 跨市場即時交易計算與實戰紀錄儀表板")
-
-# 區塊 ②：即時報價與動態倉位計算機
-st.subheader("② 即時行情掃描與下單金額試算（直接顯示 U 與台幣）")
+st.subheader("② 即時行情掃描、止損/強平試算與 4 層盈虧比")
 
 col_m, col_s, col_d = st.columns([1.2, 1.3, 0.8])
 with col_m:
@@ -173,12 +185,12 @@ with col_s:
 live = fetch_live_analysis(market, symbol_label)
 
 if live["ok"]:
-    st.info(f"📡 **{symbol_label}** 最新報價：**{live['price']}** ｜ 14ATR：**{live['atr']}** ｜ 策略狀態：**{live['signal']}**（更新時間 {live['time']}）")
+    st.info(f"📡 **[{live['source']}] {symbol_label}** 最新報價：**{live['price']}** ｜ 14ATR：**{live['atr']}** ｜ 策略狀態：**{live['signal']}**（{live['time']}）")
     default_entry = live["price"]
     default_sl = live["suggested_sl"]
     default_dir = 0 if live["direction"] == "多" else 1
 else:
-    st.warning(f"即時行情暫時無法連線（{live.get('error')}），可先手動輸入價格試算。")
+    st.warning(f"即時行情暫時無法連線（{live.get('error')}），可直接手動輸入價格試算。")
     default_entry = 100.0
     default_sl = 95.0
     default_dir = 0
@@ -188,17 +200,15 @@ with col_d:
 
 c1, c2, c3 = st.columns(3)
 with c1:
-    entry_price = st.number_input("進場價格（預設帶入即時現價）", min_value=0.0001, value=float(default_entry), format="%.4f")
+    entry_price = st.number_input("進場價格", min_value=0.0001, value=float(default_entry), format="%.4f")
 with c2:
     sl_price = st.number_input("初始止損價格（SL）", min_value=0.0001, value=float(default_sl), format="%.4f")
 with c3:
     leverage = st.number_input("合約槓桿倍數（現貨填 1）", min_value=1, max_value=125, value=1 if "加密" not in market else 5)
 
-# 動態倉位與金額計算
 r_dist = abs(entry_price - sl_price)
 sl_pct = (r_dist / entry_price * 100) if entry_price > 0 else 0.0
 max_loss_u = total_capital_u * (risk_pct / 100.0)
-max_loss_twd = max_loss_u * usd_twd
 
 if r_dist > 0 and entry_price > 0:
     raw_notional_u = max_loss_u / (r_dist / entry_price)
@@ -210,20 +220,56 @@ if r_dist > 0 and entry_price > 0:
     actual_loss_u = order_u * (r_dist / entry_price)
     actual_loss_pct = (actual_loss_u / total_capital_u) * 100
 
+    # 強平價估算（維持保證金率 mmr = 0.5%）
+    mmr = 0.005
+    if leverage <= 1:
+        liq_text = "無強平（1x / 現貨）"
+        liq_sub = "現貨或無槓桿部位"
+    else:
+        if direction == "多":
+            liq_p = entry_price * (1.0 - (1.0 / leverage) + mmr)
+        else:
+            liq_p = entry_price * (1.0 + (1.0 / leverage) - mmr)
+        liq_p = max(liq_p, 0.0)
+        liq_text = f"{liq_p:,.4f}"
+        liq_sub = f"估算維持保證金 {mmr*100:.1f}% ({leverage}x)"
+
     sign = 1.0 if direction == "多" else -1.0
-    tp1 = entry_price + sign * r_dist * 1.2
-    tp2 = entry_price + sign * r_dist * 2.0
-    tp3 = entry_price + sign * r_dist * 3.0
-    tp4 = entry_price + sign * r_dist * 4.5
     tp1_def = (entry_price + sign * r_dist * 0.5) if "0.5R" in tp1_mode else (entry_price * (1 + sign * 0.0015))
 
+    # 第一排指標：下單金額、止損價、強平價、最大虧損
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("建議下單總金額（U）", f"{order_u:,.1f} U", f"需保證金 {margin_u:,.1f} U ({leverage}x)")
-    m2.metric("建議下單總金額（台幣）", f"NT$ {order_twd:,.0f}", "受倉位上限保護" if capped else "依虧損比例計算")
-    m3.metric("打止損實際虧損", f"-{actual_loss_u:,.1f} U / -NT${actual_loss_u*usd_twd:,.0f}", f"佔總資金 -{actual_loss_pct:.2f}% (止損幅 {sl_pct:.2f}%)")
-    m4.metric("4 層階梯止盈（1.2R / 2R / 3R / 4.5R）", f"{tp1:.2f} / {tp2:.2f}", f"TP3: {tp3:.2f} ｜ TP4: {tp4:.2f}")
+    m1.metric("建議下單總金額", f"{order_u:,.1f} U", f"NT$ {order_twd:,.0f}（保證金 {margin_u:,.1f} U）")
+    m2.metric("止損價（SL）", f"{sl_price:,.4f}", f"止損幅 {sl_pct:.2f}%（{'倉位上限保護' if capped else '風險比例計算'}）")
+    m3.metric("估算強平價（Liq）", liq_text, liq_sub)
+    m4.metric("打止損預計虧損", f"-{actual_loss_u:,.1f} U", f"-NT$ {actual_loss_u*usd_twd:,.0f}（佔總資金 -{actual_loss_pct:.2f}%）")
+
+    # 4 層預計平倉盈虧比表格
+    st.markdown("#### 🎯 4 層預計平倉目標價與盈虧比（R:R）")
+    tp_levels = [
+        ("TP1", 1.2),
+        ("TP2", 2.0),
+        ("TP3", 3.0),
+        ("TP4", 4.5),
+    ]
+    tp_rows = []
+    for label_tp, mult in tp_levels:
+        tp_price = entry_price + sign * r_dist * mult
+        gain_pct = (abs(tp_price - entry_price) / entry_price) * 100
+        est_profit_u = order_u * (gain_pct / 100.0)
+        est_profit_twd = est_profit_u * usd_twd
+        tp_rows.append({
+            "止盈層級": label_tp,
+            "盈虧比 (R:R)": f"1 : {mult:.1f}",
+            "預計平倉價": round(tp_price, 4),
+            "漲跌幅": f"+{gain_pct:.2f}%",
+            "預計獲利 (U)": f"+{est_profit_u:,.1f} U",
+            "預計獲利 (台幣)": f"+NT$ {est_profit_twd:,.0f}",
+        })
+    st.dataframe(pd.DataFrame(tp_rows), use_container_width=True, hide_index=True)
 
     if st.button("➕ 建立這筆「進行中的持倉」開始追蹤"):
+        tp_map = {r["止盈層級"]: r["預計平倉價"] for r in tp_rows}
         new_pos = {
             "id": datetime.now().strftime("%Y%m%d%H%M%S"),
             "symbol": symbol_label,
@@ -232,14 +278,15 @@ if r_dist > 0 and entry_price > 0:
             "leverage": leverage,
             "entry": entry_price,
             "sl": sl_price,
+            "liq": liq_text,
             "current_def": sl_price,
             "def_stage": "初始止損",
             "order_u": round(order_u, 2),
             "order_twd": round(order_twd, 0),
-            "tp1": round(tp1, 4),
-            "tp2": round(tp2, 4),
-            "tp3": round(tp3, 4),
-            "tp4": round(tp4, 4),
+            "tp1": tp_map["TP1"],
+            "tp2": tp_map["TP2"],
+            "tp3": tp_map["TP3"],
+            "tp4": tp_map["TP4"],
             "tp1_def": round(tp1_def, 4),
             "open_time": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
@@ -250,7 +297,7 @@ if r_dist > 0 and entry_price > 0:
 
 st.divider()
 
-# 區塊 ③：進行中的持倉（對照你的截圖介面）
+# === ③ 進行中的持倉 ===
 st.subheader("③ 進行中的持倉（實戰追蹤與一鍵平倉）")
 
 if not st.session_state.logs["open"]:
@@ -264,20 +311,20 @@ else:
             top_c2.caption(f"開倉時間：{pos['open_time']}")
 
             r1, r2, r3, r4 = st.columns(4)
-            r1.metric("進場價", f"{pos['entry']}")
+            r1.metric("進場價 / 強平價", f"{pos['entry']} / {pos.get('liq', '-')}")
             r2.metric("下單金額", f"{pos['order_u']:,.1f} U", f"NT$ {pos['order_twd']:,.0f}")
-            r3.metric("初始止損 / 目前防守線", f"{pos['sl']} / {pos['current_def']}", pos["def_stage"])
+            r3.metric("止損價 / 目前防守線", f"{pos['sl']} / {pos['current_def']}", pos["def_stage"])
             r4.metric("階梯止盈 (TP1~TP4)", f"{pos['tp1']} / {pos['tp2']}", f"{pos['tp3']} / {pos['tp4']}")
 
             act1, act2, act3, act4 = st.columns([1.4, 1.2, 0.8, 0.8])
             with act1:
-                stage_choice = st.selectbox(
+                st.selectbox(
                     "更新防守階段",
                     ["初始止損", f"過TP1防守 ({pos['tp1_def']})", f"過TP2鎖1.2R ({pos['tp1']})", f"過TP3鎖2.0R ({pos['tp2']})"],
                     key=f"stage_{pos['id']}"
                 )
             with act2:
-                exit_price = st.number_input("輸入實際平倉/現價", min_value=0.0001, value=float(pos["entry"]), format="%.4f", key=f"exit_{pos['id']}")
+                exit_price = st.number_input("輸入實際平倉價", min_value=0.0001, value=float(pos["entry"]), format="%.4f", key=f"exit_{pos['id']}")
             with act3:
                 st.write("")
                 st.write("")
@@ -313,7 +360,7 @@ else:
 
 st.divider()
 
-# 區塊 ④：實戰績效與損益（含手動補登歷史實戰紀錄）
+# === ④ 實戰績效與損益 ===
 st.subheader("④ 實戰績效與損益紀錄")
 
 with st.expander("✍️ 手動補登一筆已完成的實戰交易（直接填入標的、進場價、出場價）"):
